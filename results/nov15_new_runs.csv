@@ -1,0 +1,35 @@
+dataset,experiment_name,throughput,net_load,lat_hop,lat_sec,suppressed_districts_ok
+japan,japan - mirage p=0.65 k=2 rate=1.0 mode=uniform strength=0.9 seed=1 hrp=0.0 nov15check,0.3476000130176544,936215,5.846374988555908,623678.125,1
+japan,japan - mirage p=0.65 k=2 rate=0.2 mode=uniform strength=0.9 seed=1 hrp=0.0 attack=none nov15,0.3774000108242035,973939,5.989931106567383,623906.5,1
+japan,japan - mirage p=0.65 k=2 rate=1.0 mode=uniform strength=0.9 seed=2 hrp=0.0 attack=none nov15,0.39320001006126404,971177,5.9521870613098145,623627.625,1
+japan,japan - mirage p=0.65 k=2 rate=1.0 mode=uniform strength=0.9 seed=1 hrp=0.0 attack=none nov15,0.39419999718666077,967718,5.9096903800964355,620033.125,1
+japan,japan - mirage p=0.65 k=2 rate=0.2 mode=uniform strength=0.9 seed=2 hrp=0.0 attack=none nov15,0.39559999108314514,982676,5.927704811096191,619323.8125,1
+japan,japan - mirage p=0.65 k=2 rate=1.0 mode=uniform strength=0.9 seed=3 hrp=0.0 attack=none nov15,0.3824000060558319,966636,5.837866306304932,620407.5,1
+japan,japan - mirage p=0.65 k=2 rate=0.2 mode=uniform strength=0.9 seed=3 hrp=0.0 attack=none nov15,0.391400009393692,981775,6.007664680480957,618030.6875,1
+japan,japan - mirage p=0.65 k=2 rate=1.0 mode=uniform strength=0.9 seed=1 hrp=0.0 nov15repb,0.36959999799728394,941477,5.810606002807617,617627.75,1
+japan,japan - mirage p=0.65 k=6 rate=1.0 mode=uniform strength=0.9 seed=3 hrp=0.0 nov15,0.3540000021457672,818575,5.830508708953857,620108.75,1
+japan,japan - mirage p=0.65 k=6 rate=0.6 mode=uniform strength=0.9 seed=3 hrp=0.0 nov15,0.3935999870300293,883549,5.776930809020996,622444.5,1
+japan,japan - mirage p=0.65 k=6 rate=0.2 mode=uniform strength=0.9 seed=3 hrp=0.0 nov15,0.41940000653266907,988767,5.886504650115967,594793.4375,1
+japan,japan - mirage p=0.65 k=6 rate=0.6 mode=district_biased strength=0.9 seed=3 hrp=0.0 nov15,0.3968000113964081,887196,5.762096881866455,613719.125,0
+japan,japan - mirage p=0.65 k=6 rate=0.2 mode=district_biased strength=0.9 seed=3 hrp=0.0 nov15,0.44440001249313354,1000179,5.87443733215332,595132.375,0
+japan,japan - mirage p=0.65 k=6 rate=0.6 mode=volume_biased strength=0.9 seed=3 hrp=0.0 nov15,0.3790000081062317,882049,5.715567111968994,621390.25,1
+japan,japan - mirage p=0.65 k=6 rate=0.2 mode=volume_biased strength=0.9 seed=3 hrp=0.0 nov15,0.44839999079704285,1012745,5.918822288513184,598536.3125,1
+japan,japan - mirage p=0.65 k=6 rate=0.6 mode=district_biased strength=0.9 seed=3 hrp=0.0 nov15b,0.4023999869823456,902209,5.826043605804443,621684.625,1
+japan,japan - mirage p=0.65 k=6 rate=0.2 mode=district_biased strength=0.9 seed=3 hrp=0.0 nov15b,0.44179999828338623,996753,5.871887683868408,602444.0625,1
+tdrive,tdrive - mirage p=0.65 k=2 rate=1.0 mode=uniform strength=0.9 seed=1 hrp=0.0 attack=none nov15,0.18971192836761475,609522,4.818871974945068,63177.13671875,1
+tdrive,tdrive - mirage p=0.65 k=2 rate=0.2 mode=uniform strength=0.9 seed=1 hrp=0.0 attack=none nov15,0.15823045372962952,585455,5.014304161071777,64943.703125,1
+tdrive,tdrive - mirage p=0.65 k=2 rate=1.0 mode=uniform strength=0.9 seed=2 hrp=0.0 attack=none nov15,0.18024691939353943,600222,4.9212327003479,64422.33203125,1
+tdrive,tdrive - mirage p=0.65 k=2 rate=0.2 mode=uniform strength=0.9 seed=2 hrp=0.0 attack=none nov15,0.18436214327812195,584110,4.794642925262451,67082.015625,1
+tdrive,tdrive - mirage p=0.65 k=2 rate=1.0 mode=uniform strength=0.9 seed=3 hrp=0.0 attack=none nov15,0.2020576149225235,583707,4.883910179138184,65525.28515625,1
+tdrive,tdrive - mirage p=0.65 k=2 rate=0.2 mode=uniform strength=0.9 seed=3 hrp=0.0 attack=none nov15,0.19341564178466797,580856,4.787233829498291,64223.69921875,1
+tdrive,tdrive - mirage p=0.65 k=2 rate=1.0 mode=uniform strength=0.9 seed=1 hrp=0.0 nov15repa,0.20288066565990448,607995,4.959432125091553,63952.421875,1
+tdrive,tdrive - mirage p=0.65 k=2 rate=1.0 mode=uniform strength=0.9 seed=1 hrp=0.0 nov15repb,0.20061728358268738,606956,4.943589687347412,64271.4296875,1
+tdrive,tdrive - mirage p=0.65 k=6 rate=1.0 mode=uniform strength=0.9 seed=3 hrp=0.0 nov15,0.18024691939353943,556741,4.963470458984375,64775.6484375,1
+tdrive,tdrive - mirage p=0.65 k=6 rate=0.6 mode=uniform strength=0.9 seed=3 hrp=0.0 nov15,0.18312756717205048,558729,4.905618190765381,65301.23828125,1
+tdrive,tdrive - mirage p=0.65 k=6 rate=0.2 mode=uniform strength=0.9 seed=3 hrp=0.0 nov15,0.17633745074272156,573840,4.967328071594238,61314.54296875,1
+tdrive,tdrive - mirage p=0.65 k=6 rate=0.6 mode=district_biased strength=0.9 seed=3 hrp=0.0 nov15,0.19773662090301514,580202,4.894901275634766,62622.07421875,0
+tdrive,tdrive - mirage p=0.65 k=6 rate=0.2 mode=district_biased strength=0.9 seed=3 hrp=0.0 nov15,0.19465020298957825,609799,4.817124843597412,60818.18359375,0
+tdrive,tdrive - mirage p=0.65 k=6 rate=0.6 mode=volume_biased strength=0.9 seed=3 hrp=0.0 nov15,0.16831275820732117,579560,4.8948655128479,60803.0234375,1
+tdrive,tdrive - mirage p=0.65 k=6 rate=0.2 mode=volume_biased strength=0.9 seed=3 hrp=0.0 nov15,0.2065843641757965,619789,4.931274890899658,63385.8984375,1
+tdrive,tdrive - mirage p=0.65 k=6 rate=0.6 mode=district_biased strength=0.9 seed=3 hrp=0.0 nov15b,0.19382716715335846,580741,4.895966053009033,63344.078125,1
+tdrive,tdrive - mirage p=0.65 k=6 rate=0.2 mode=district_biased strength=0.9 seed=3 hrp=0.0 nov15b,0.19609053432941437,596897,4.942287445068359,60434.421875,1

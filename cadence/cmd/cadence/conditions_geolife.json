@@ -1,0 +1,11 @@
+{
+  "conditions" : [
+    {
+      "name" : "distance50m",
+      "type" : "distance",
+      "params" : {
+        "dist" : 50.0
+      }
+    }
+  ]
+}

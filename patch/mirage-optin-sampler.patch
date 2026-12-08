@@ -1,0 +1,195 @@
+diff --git a/pkg/logic/global-mobility-graph.go b/pkg/logic/global-mobility-graph.go
+index d1a013e..63d34a0 100644
+--- a/pkg/logic/global-mobility-graph.go
++++ b/pkg/logic/global-mobility-graph.go
+@@ -58,7 +58,49 @@ func (g *GlobalMobilityGraph) GenerateGraph(privateMobilityGraphs map[model.Node
+ 	g.Normalize()
+ }
+ 
+-// adding DP noise to the global mobility graph 
++// generate the graph from a reporting subset of the private mobility graphs.
++//
++// This is the opt-in version of GenerateGraph. Only the nodes marked in
++// reporting contribute an edge, and the normalizing denominator counts the
++// reporting nodes alone. The estimator therefore stays
++//
++//	P_t(d_i,d_j) = (1 / |U_R|) * sum_{u in U_R} I( (d_i,d_j) in E_u )
++//
++// with U_R in place of the full population U.
++//
++// When every node reports, this produces the same graph as GenerateGraph, so
++// full participation reproduces the published baseline.
++func (g *GlobalMobilityGraph) GenerateGraphFromReportingSet(
++	privateMobilityGraphs map[model.NodeId]*PrivateMobilityGraph,
++	reporting map[model.NodeId]bool,
++) {
++	reportingCount := 0
++
++	for nodeId, privateGraph := range privateMobilityGraphs {
++		// skip the nodes that withheld their mobility graph
++		if !reporting[nodeId] {
++			continue
++		}
++		reportingCount++
++
++		for edge := range privateGraph.Map {
++			g.AddEdge(edge.District1, edge.District2)
++		}
++	}
++
++	// the denominator counts only the nodes that reported
++	g.TotalNodes = reportingCount
++
++	// an empty reporting set leaves every weight at zero, and CalculateN
++	// already substitutes a floor weight for a missing edge
++	if reportingCount == 0 {
++		return
++	}
++
++	g.Normalize()
++}
++
++// adding DP noise to the global mobility graph
+ func (g *GlobalMobilityGraph) Privatize(sigma float64) {
+ 	// iterate through each edge in the graph
+ 	for edge, weight := range g.Map {
+diff --git a/pkg/logic/logic-mirage.go b/pkg/logic/logic-mirage.go
+index b689c7f..ae0b2e9 100644
+--- a/pkg/logic/logic-mirage.go
++++ b/pkg/logic/logic-mirage.go
+@@ -64,8 +64,19 @@ type MirageLogic struct {
+ 	// DP noise sigma parameter 
+ 	NoiseSigma float64
+ 
+-	// attack type 
++	// attack type
+ 	AttackType string
++
++	// opt-in participation model for the setup phase
++	Participation ParticipationConfig
++
++	// associates a node with its top-k most visited districts.
++	// the biased sampling modes and the per-user privacy budget both read
++	// this map, so it holds the full top-k list rather than one district.
++	NodeTopDistricts map[model.NodeId][]int
++
++	// summary of the reporting draw, logged once per run
++	ReportingSummary ReportingStats
+ }
+ 
+ 
+@@ -96,6 +107,10 @@ func (ml *MirageLogic) InitLogic(LogicConfig *LogicConf, log *logger.Logger) {
+ 
+ 	ml.NodeMostFrequentDistrict = make(map[model.NodeId]int)
+ 
++	// read the opt-in participation settings for the setup phase
++	ml.Participation = LogicConfig.ParticipationSettings()
++	ml.NodeTopDistricts = make(map[model.NodeId][]int)
++
+ 	// initialize the global mobility graph
+ 	ml.GlobalMobilityGraph = NewGlobalMobilityGraph()
+ 
+@@ -201,10 +216,29 @@ func (ml *MirageLogic) DataPreparation(rows *sql.Rows, logger *logger.Logger, mi
+ 	
+ 	// NodePMG := GeneratePrivateMobilityGraphs(PMGDataMap, ml)
+ 
++	// select the nodes that opt into the setup phase.
++	// the nodes left out still carry and forward messages for the whole run,
++	// so only the reporting set changes and network density stays fixed.
++	reportingNodes := GetNodeIdsFromMap(NodeEventsMap)
++	reportingSet := SelectReportingSet(reportingNodes, ml.NodeTopDistricts, ml.Participation)
++	ml.ReportingSummary = Summarize(reportingNodes, ml.NodeTopDistricts, reportingSet, ml.Participation)
++
++	logger.Infof(
++		"Participation: mode=%s rate=%.2f reporting=%d/%d high-risk reporting=%d/%d seed=%d high_risk_p=%.2f",
++		ml.Participation.Mode,
++		ml.Participation.Rate,
++		ml.ReportingSummary.ReportingNodes,
++		ml.ReportingSummary.TotalNodes,
++		ml.ReportingSummary.HighRiskOptIn,
++		ml.ReportingSummary.HighRiskTotal,
++		ml.Participation.Seed,
++		ml.Participation.HighRiskP,
++	)
++
+ 	// use our private mobility graphs to generate the global mobility graph
+ 	logger.Infof("Generating global mobility graph")
+ 	// ml.GlobalMobilityGraph.GenerateGraph(NodePMG)
+-	ml.GlobalMobilityGraph.GenerateGraph(NodeMG)
++	ml.GlobalMobilityGraph.GenerateGraphFromReportingSet(NodeMG, reportingSet)
+ 
+ 	// add an attack as necessary 
+ 	switch ml.AttackType {
+@@ -397,6 +431,9 @@ func GeneratePrivateMobilityGraphs(nodeEvents map[model.NodeId][]model.Event, ml
+ 
+ 			// we use the most frequently visited district data to populate our map
+ 			ml.NodeMostFrequentDistrict[nodeId] = NodeMostFrequentDistricts[0]
++
++			// keep the full top-k list for the opt-in sampler
++			ml.NodeTopDistricts[nodeId] = NodeMostFrequentDistricts
+ 			mu.Unlock() // unlock the mutex
+ 		}(nodeId, events)
+ 	}
+@@ -459,8 +496,16 @@ func GeneratePrivateMobilityGraph(Events []model.Event, k int, ml *MirageLogic)
+ 	privateGraph.AddKDistricts(topDistricts)
+ 	nonPrivateMobilityGraph.AddKDistricts(topDistricts)
+ 
++	// pick this node's retention probability.
++	// a high-risk node may run a stricter budget than the population default,
++	// which is the per-user privacy budget the paper leaves to future work.
++	nodeP := ml.p
++	if ml.Participation.HighRiskP > 0 && ml.Participation.IsHighRisk(topDistricts) {
++		nodeP = ml.Participation.HighRiskP
++	}
++
+ 	// finally, private the graph!
+-	privateGraph.Privatize(ml.p)
++	privateGraph.Privatize(nodeP)
+ 
+ 	// generate a map for this node 
+ 	return privateGraph, nonPrivateMobilityGraph, topDistricts
+diff --git a/pkg/logic/logic_config_reader.go b/pkg/logic/logic_config_reader.go
+index 6e10ffc..d992387 100644
+--- a/pkg/logic/logic_config_reader.go
++++ b/pkg/logic/logic_config_reader.go
+@@ -33,6 +33,40 @@ type LogicConf struct {
+ 	NFactor		                  int           `json:"n_factor"`
+ 	NoiseSigma                    float64       `json:"noise_sigma"` // sigma for DP noise
+ 	AttackType                    string        `json:"attack_type"` // type of attack to perform for MIRAGE
++
++	// opt-in participation model for the MIRAGE setup phase.
++	// ParticipationRate defaults to 1.0 when the key is absent, which keeps
++	// the published behaviour for every existing config file.
++	ParticipationRate     *float64 `json:"participation_rate"`
++	ParticipationMode     string   `json:"participation_mode"`     // uniform | district_biased | volume_biased
++	SuppressedDistricts   []int    `json:"suppressed_districts"`   // districts whose residents withhold data
++	SuppressionStrength   float64  `json:"suppression_strength"`   // 0 behaves like uniform, 1 excludes outright
++	ParticipationSeed     int64    `json:"participation_seed"`     // fixes the sampling draw
++	HighRiskP             float32  `json:"high_risk_p"`            // per-user budget for high-risk nodes, 0 disables
++}
++
++// ParticipationSettings turns the raw config fields into the struct the
++// sampler consumes. A config file that omits every participation key yields
++// full participation under one shared privacy budget.
++func (c *LogicConf) ParticipationSettings() ParticipationConfig {
++	cfg := DefaultParticipationConfig()
++
++	if c.ParticipationRate != nil {
++		cfg.Rate = *c.ParticipationRate
++	}
++	if c.ParticipationMode != "" {
++		cfg.Mode = SamplingMode(c.ParticipationMode)
++	}
++	if len(c.SuppressedDistricts) > 0 {
++		cfg.SuppressedDistricts = c.SuppressedDistricts
++	}
++	cfg.SuppressionStrength = c.SuppressionStrength
++	if c.ParticipationSeed != 0 {
++		cfg.Seed = c.ParticipationSeed
++	}
++	cfg.HighRiskP = c.HighRiskP
++
++	return cfg
+ }
+ 
+ // read configuration file

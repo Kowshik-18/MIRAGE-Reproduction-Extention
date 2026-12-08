@@ -1,0 +1,44 @@
+# OS & Editor files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+.env
+
+# Large SQLite simulation databases & WAL/SHM journals (~46 GB)
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+cadence/db/
+
+# Compiled Go binaries & test binaries (~27 MB)
+cadence/cmd/cadence/cadence
+*.test
+*.out
+*.prof
+
+# Go module download cache (~210 MB) — keep only upstream customized gorm@v1.24.3
+cadence/pkg/mod/*
+!cadence/pkg/mod/gorm.io/
+cadence/pkg/mod/gorm.io/*
+!cadence/pkg/mod/gorm.io/gorm@v1.24.3/
+
+# Raw mobility trace datasets (~38 MB) — keep dataset READMEs
+cadence/marathon-mobility-data/japan/data/dataset_mini/*.csv
+cadence/marathon-mobility-data/tdrive-small/*.txt
+
+# Scratch / temporary directories
+_tmp/
+cadence/results/
