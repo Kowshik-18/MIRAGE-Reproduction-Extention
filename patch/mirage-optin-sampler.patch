@@ -193,3 +193,1060 @@ index 6e10ffc..d992387 100644
  }
  
  // read configuration file
+diff --git a/pkg/logic/participation.go b/pkg/logic/participation.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/logic/participation.go
+@@ -0,0 +1,303 @@
++/*
++
++participation.go
++
++Implements the opt-in (reporting set) model for the MIRAGE setup phase.
++
++MIRAGE builds its global mobility graph by averaging the mobility graphs that
++users report to the aggregator:
++
++	P_t(d_i, d_j) = (1 / |U|) * sum_{u in U} I( (d_i,d_j) in E_u )
++
++The published evaluation assumes U is the whole node population, which is the
++same as assuming that the opt-in users are a uniform random sample. This file
++makes U a configurable subset, so the simulator can model partial and skewed
++participation.
++
++Three selection modes are supported:
++
++  - uniform: every node is equally likely to report. This is the control, and
++    it matches the assumption stated in the paper.
++  - district_biased: nodes whose top-k districts touch a suppressed district
++    report less often. This models residents of a surveilled area who withhold
++    their mobility data.
++  - volume_biased: nodes that visit more distinct districts report less often.
++    This models wide-ranging users who feel more exposed.
++
++Selection is deterministic for a given seed, so every run is reproducible.
++
++*/
++
++package logic
++
++import (
++	model "marathon-sim/datamodel"
++	"math"
++	"math/rand"
++	"sort"
++)
++
++// SamplingMode names the rule that decides who opts in.
++type SamplingMode string
++
++const (
++	SamplingUniform        SamplingMode = "uniform"
++	SamplingDistrictBiased SamplingMode = "district_biased"
++	SamplingVolumeBiased   SamplingMode = "volume_biased"
++)
++
++// ParticipationConfig holds the opt-in parameters for one experiment.
++type ParticipationConfig struct {
++	// Rate is the fraction of nodes that report, in [0,1].
++	// A rate of 1.0 reproduces the published behaviour exactly.
++	Rate float64
++
++	// Mode selects the sampling rule.
++	Mode SamplingMode
++
++	// SuppressedDistricts lists the districts whose residents withhold data.
++	// Only district_biased uses this field.
++	SuppressedDistricts []int
++
++	// SuppressionStrength scales how strongly a biased mode pushes a node out
++	// of the reporting set, in [0,1]. A value of 0 makes every mode behave
++	// like uniform, and a value of 1 excludes affected nodes outright.
++	SuppressionStrength float64
++
++	// Seed fixes the sampling draw so runs repeat.
++	Seed int64
++
++	// HighRiskP is the retention probability that high-risk nodes apply to
++	// their own mobility graph. A value below the global p gives those nodes a
++	// stricter privacy budget. A value of 0 disables per-user budgets.
++	HighRiskP float32
++}
++
++// DefaultParticipationConfig returns the configuration that reproduces the
++// published MIRAGE setup phase: everyone reports, under one shared budget.
++func DefaultParticipationConfig() ParticipationConfig {
++	return ParticipationConfig{
++		Rate:                1.0,
++		Mode:                SamplingUniform,
++		SuppressionStrength: 0.0,
++		Seed:                1,
++		HighRiskP:           0.0,
++	}
++}
++
++// IsFullParticipation reports whether the configuration leaves the baseline
++// untouched. The caller uses this to skip sampling entirely.
++func (c ParticipationConfig) IsFullParticipation() bool {
++	return c.Rate >= 1.0
++}
++
++// normalizeMode maps an unknown or empty mode onto uniform, so a typo in a
++// config file degrades to the control rather than failing a long run.
++func (c ParticipationConfig) normalizeMode() SamplingMode {
++	switch c.Mode {
++	case SamplingDistrictBiased, SamplingVolumeBiased, SamplingUniform:
++		return c.Mode
++	default:
++		return SamplingUniform
++	}
++}
++
++// IsHighRisk reports whether a node belongs to the high-risk group, which is
++// the set of nodes whose top districts touch a suppressed district.
++func (c ParticipationConfig) IsHighRisk(topDistricts []int) bool {
++	if len(c.SuppressedDistricts) == 0 {
++		return false
++	}
++	suppressed := make(map[int]struct{}, len(c.SuppressedDistricts))
++	for _, d := range c.SuppressedDistricts {
++		suppressed[d] = struct{}{}
++	}
++	for _, d := range topDistricts {
++		if _, ok := suppressed[d]; ok {
++			return true
++		}
++	}
++	return false
++}
++
++// inclusionWeight returns the relative propensity of one node to opt in.
++// A larger weight means the node is more likely to land in the reporting set.
++func (c ParticipationConfig) inclusionWeight(topDistricts []int, maxDistinct int) float64 {
++	strength := c.SuppressionStrength
++	if strength < 0 {
++		strength = 0
++	}
++	if strength > 1 {
++		strength = 1
++	}
++
++	switch c.normalizeMode() {
++
++	case SamplingDistrictBiased:
++		if c.IsHighRisk(topDistricts) {
++			return 1.0 - strength
++		}
++		return 1.0
++
++	case SamplingVolumeBiased:
++		if maxDistinct <= 0 {
++			return 1.0
++		}
++		// A node that visits more distinct districts carries more exposure,
++		// so its propensity to report falls as its footprint grows.
++		fraction := float64(len(topDistricts)) / float64(maxDistinct)
++		return 1.0 - strength*fraction
++
++	default:
++		return 1.0
++	}
++}
++
++// SelectReportingSet picks the nodes that submit a mobility graph.
++//
++// allNodes is the full node population. nodeTopDistricts maps each node to its
++// top-k districts, which the biased modes read. The returned map marks every
++// selected node with true.
++//
++// The function uses weighted sampling without replacement, so the requested
++// rate is always met exactly. Bias changes which nodes are dropped, never how
++// many.
++func SelectReportingSet(
++	allNodes []model.NodeId,
++	nodeTopDistricts map[model.NodeId][]int,
++	cfg ParticipationConfig,
++) map[model.NodeId]bool {
++
++	reporting := make(map[model.NodeId]bool, len(allNodes))
++
++	if len(allNodes) == 0 {
++		return reporting
++	}
++
++	// Full participation keeps the published behaviour byte for byte.
++	if cfg.IsFullParticipation() {
++		for _, id := range allNodes {
++			reporting[id] = true
++		}
++		return reporting
++	}
++
++	rate := cfg.Rate
++	if rate < 0 {
++		rate = 0
++	}
++
++	target := int(math.Round(rate * float64(len(allNodes))))
++	if target <= 0 {
++		return reporting
++	}
++	if target > len(allNodes) {
++		target = len(allNodes)
++	}
++
++	// Sort the population so the draw does not depend on map iteration order.
++	sorted := make([]model.NodeId, len(allNodes))
++	copy(sorted, allNodes)
++	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
++
++	// The volume-biased mode needs the largest footprint in the population.
++	maxDistinct := 0
++	for _, id := range sorted {
++		if n := len(nodeTopDistricts[id]); n > maxDistinct {
++			maxDistinct = n
++		}
++	}
++
++	rng := rand.New(rand.NewSource(cfg.Seed))
++
++	// Efraimidis-Spirakis weighted sampling without replacement: draw a key
++	// u^(1/w) for each node and keep the largest keys. A node with a smaller
++	// weight tends to draw a smaller key, so it drops out more often.
++	type scored struct {
++		id  model.NodeId
++		key float64
++	}
++	keys := make([]scored, 0, len(sorted))
++
++	for _, id := range sorted {
++		w := cfg.inclusionWeight(nodeTopDistricts[id], maxDistinct)
++
++		u := rng.Float64()
++		var key float64
++		switch {
++		case w <= 0:
++			// A zero weight removes the node from contention.
++			key = 0
++		default:
++			key = math.Pow(u, 1.0/w)
++		}
++		keys = append(keys, scored{id: id, key: key})
++	}
++
++	// Rank by key, and break ties on node id so the result stays stable.
++	sort.Slice(keys, func(i, j int) bool {
++		if keys[i].key != keys[j].key {
++			return keys[i].key > keys[j].key
++		}
++		return keys[i].id < keys[j].id
++	})
++
++	for i := 0; i < target; i++ {
++		reporting[keys[i].id] = true
++	}
++
++	return reporting
++}
++
++// FilterReportingGraphs keeps only the mobility graphs of the reporting nodes.
++// The aggregator consumes the returned map, so nodes outside the reporting set
++// contribute nothing to the global mobility graph. Those nodes still carry and
++// forward messages, which keeps network density fixed across configurations.
++func FilterReportingGraphs(
++	graphs map[model.NodeId]*PrivateMobilityGraph,
++	reporting map[model.NodeId]bool,
++) map[model.NodeId]*PrivateMobilityGraph {
++
++	filtered := make(map[model.NodeId]*PrivateMobilityGraph, len(reporting))
++	for id, g := range graphs {
++		if reporting[id] {
++			filtered[id] = g
++		}
++	}
++	return filtered
++}
++
++// ReportingStats summarizes one draw, for logging and for the results table.
++type ReportingStats struct {
++	TotalNodes     int
++	ReportingNodes int
++	HighRiskTotal  int
++	HighRiskOptIn  int
++}
++
++// Summarize counts how many nodes reported overall and how many of the
++// high-risk nodes reported. A district-biased draw shows a high-risk opt-in
++// share well below the overall share.
++func Summarize(
++	allNodes []model.NodeId,
++	nodeTopDistricts map[model.NodeId][]int,
++	reporting map[model.NodeId]bool,
++	cfg ParticipationConfig,
++) ReportingStats {
++
++	stats := ReportingStats{TotalNodes: len(allNodes)}
++
++	for _, id := range allNodes {
++		highRisk := cfg.IsHighRisk(nodeTopDistricts[id])
++		if highRisk {
++			stats.HighRiskTotal++
++		}
++		if reporting[id] {
++			stats.ReportingNodes++
++			if highRisk {
++				stats.HighRiskOptIn++
++			}
++		}
++	}
++	return stats
++}
+diff --git a/pkg/logic/participation_test.go b/pkg/logic/participation_test.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/logic/participation_test.go
+@@ -0,0 +1,358 @@
++package logic
++
++import (
++	model "marathon-sim/datamodel"
++	"testing"
++)
++
++// buildPopulation makes a synthetic population of n nodes. Nodes whose id is
++// divisible by 5 are placed in district 0, which the district-biased tests use
++// as the suppressed district.
++func buildPopulation(n int) ([]model.NodeId, map[model.NodeId][]int) {
++	nodes := make([]model.NodeId, 0, n)
++	tops := make(map[model.NodeId][]int, n)
++
++	for i := 0; i < n; i++ {
++		id := model.NodeId(i)
++		nodes = append(nodes, id)
++		if i%5 == 0 {
++			tops[id] = []int{0, 7}
++		} else {
++			tops[id] = []int{3, 9}
++		}
++	}
++	return nodes, tops
++}
++
++// Full participation must select every node, which is what keeps the patched
++// build identical to the published baseline.
++func TestFullParticipationSelectsEveryone(t *testing.T) {
++	nodes, tops := buildPopulation(200)
++	cfg := DefaultParticipationConfig()
++
++	got := SelectReportingSet(nodes, tops, cfg)
++
++	if len(got) != len(nodes) {
++		t.Fatalf("expected %d reporting nodes, got %d", len(nodes), len(got))
++	}
++	for _, id := range nodes {
++		if !got[id] {
++			t.Fatalf("node %d missing from a full participation draw", id)
++		}
++	}
++}
++
++// The reporting set must match the requested rate exactly, so a change in
++// delivery comes from who reports rather than from a drifting sample size.
++func TestParticipationRateIsExact(t *testing.T) {
++	nodes, tops := buildPopulation(500)
++
++	cases := []struct {
++		rate float64
++		want int
++	}{
++		{1.0, 500},
++		{0.8, 400},
++		{0.6, 300},
++		{0.4, 200},
++		{0.2, 100},
++	}
++
++	for _, c := range cases {
++		cfg := DefaultParticipationConfig()
++		cfg.Rate = c.rate
++
++		got := SelectReportingSet(nodes, tops, cfg)
++		if len(got) != c.want {
++			t.Errorf("rate %.2f: expected %d reporting nodes, got %d", c.rate, c.want, len(got))
++		}
++	}
++}
++
++// A fixed seed must reproduce the same draw, and a different seed must not.
++func TestSamplingIsDeterministic(t *testing.T) {
++	nodes, tops := buildPopulation(300)
++
++	cfg := DefaultParticipationConfig()
++	cfg.Rate = 0.5
++	cfg.Seed = 42
++
++	first := SelectReportingSet(nodes, tops, cfg)
++	second := SelectReportingSet(nodes, tops, cfg)
++
++	for _, id := range nodes {
++		if first[id] != second[id] {
++			t.Fatalf("same seed produced different draws at node %d", id)
++		}
++	}
++
++	cfg.Seed = 43
++	third := SelectReportingSet(nodes, tops, cfg)
++
++	differences := 0
++	for _, id := range nodes {
++		if first[id] != third[id] {
++			differences++
++		}
++	}
++	if differences == 0 {
++		t.Fatal("a different seed produced an identical draw")
++	}
++}
++
++// District-biased sampling must push residents of the suppressed district out
++// of the reporting set, while the overall rate stays on target.
++func TestDistrictBiasUnderSamplesSuppressedDistrict(t *testing.T) {
++	nodes, tops := buildPopulation(500)
++
++	cfg := DefaultParticipationConfig()
++	cfg.Rate = 0.6
++	cfg.Mode = SamplingDistrictBiased
++	cfg.SuppressedDistricts = []int{0}
++	cfg.SuppressionStrength = 0.9
++	cfg.Seed = 7
++
++	got := SelectReportingSet(nodes, tops, cfg)
++	stats := Summarize(nodes, tops, got, cfg)
++
++	if stats.ReportingNodes != 300 {
++		t.Fatalf("expected 300 reporting nodes, got %d", stats.ReportingNodes)
++	}
++	if stats.HighRiskTotal != 100 {
++		t.Fatalf("expected 100 high-risk nodes, got %d", stats.HighRiskTotal)
++	}
++
++	overallShare := float64(stats.ReportingNodes) / float64(stats.TotalNodes)
++	highRiskShare := float64(stats.HighRiskOptIn) / float64(stats.HighRiskTotal)
++
++	if highRiskShare >= overallShare {
++		t.Fatalf(
++			"district bias failed: high-risk opt-in %.3f is not below overall %.3f",
++			highRiskShare, overallShare,
++		)
++	}
++	t.Logf("overall opt-in %.3f, high-risk opt-in %.3f", overallShare, highRiskShare)
++}
++
++// With the suppression strength at zero, a biased mode must behave like the
++// uniform control. This isolates bias from sample size.
++func TestZeroStrengthMatchesUniform(t *testing.T) {
++	nodes, tops := buildPopulation(400)
++
++	uniform := DefaultParticipationConfig()
++	uniform.Rate = 0.5
++	uniform.Seed = 11
++
++	biased := uniform
++	biased.Mode = SamplingDistrictBiased
++	biased.SuppressedDistricts = []int{0}
++	biased.SuppressionStrength = 0.0
++
++	a := SelectReportingSet(nodes, tops, uniform)
++	b := SelectReportingSet(nodes, tops, biased)
++
++	for _, id := range nodes {
++		if a[id] != b[id] {
++			t.Fatalf("zero strength diverged from uniform at node %d", id)
++		}
++	}
++}
++
++// Uniform sampling must not favour the suppressed district, which is the
++// property that makes it a valid control for the biased modes.
++func TestUniformDoesNotTargetDistrict(t *testing.T) {
++	nodes, tops := buildPopulation(500)
++
++	cfg := DefaultParticipationConfig()
++	cfg.Rate = 0.6
++	cfg.Mode = SamplingUniform
++	cfg.SuppressedDistricts = []int{0}
++	cfg.SuppressionStrength = 0.9
++	cfg.Seed = 3
++
++	got := SelectReportingSet(nodes, tops, cfg)
++	stats := Summarize(nodes, tops, got, cfg)
++
++	overallShare := float64(stats.ReportingNodes) / float64(stats.TotalNodes)
++	highRiskShare := float64(stats.HighRiskOptIn) / float64(stats.HighRiskTotal)
++
++	diff := highRiskShare - overallShare
++	if diff < 0 {
++		diff = -diff
++	}
++	if diff > 0.12 {
++		t.Fatalf(
++			"uniform sampling skewed the suppressed district: overall %.3f, high-risk %.3f",
++			overallShare, highRiskShare,
++		)
++	}
++}
++
++// The aggregated graph must be identical whether it comes from GenerateGraph
++// or from GenerateGraphFromReportingSet with every node reporting. This is the
++// equivalence that protects the reproduction baseline.
++func TestFullReportingMatchesOriginalAggregation(t *testing.T) {
++	districts := 10
++	graphs := make(map[model.NodeId]*PrivateMobilityGraph)
++	reporting := make(map[model.NodeId]bool)
++
++	for i := 0; i < 50; i++ {
++		id := model.NodeId(i)
++		g := NewPrivateMobilityGraph(districts)
++		g.AddKDistricts([]int{i % districts, (i + 3) % districts, (i + 5) % districts})
++		graphs[id] = g
++		reporting[id] = true
++	}
++
++	original := NewGlobalMobilityGraph()
++	original.GenerateGraph(graphs)
++
++	patched := NewGlobalMobilityGraph()
++	patched.GenerateGraphFromReportingSet(graphs, reporting)
++
++	if original.TotalNodes != patched.TotalNodes {
++		t.Fatalf("node count differs: %d vs %d", original.TotalNodes, patched.TotalNodes)
++	}
++	if len(original.Map) != len(patched.Map) {
++		t.Fatalf("edge count differs: %d vs %d", len(original.Map), len(patched.Map))
++	}
++	for edge, weight := range original.Map {
++		if patched.Map[edge] != weight {
++			t.Fatalf("edge %v weight differs: %f vs %f", edge, weight, patched.Map[edge])
++		}
++	}
++}
++
++// A partial reporting set must divide by the reporting count, not the full
++// population. Otherwise every weight would be biased downward by construction.
++func TestPartialReportingNormalizesByReportingCount(t *testing.T) {
++	districts := 6
++	graphs := make(map[model.NodeId]*PrivateMobilityGraph)
++	reporting := make(map[model.NodeId]bool)
++
++	// every node carries the same single edge, so each weight must be 1.0
++	// whatever share of the population reports
++	for i := 0; i < 40; i++ {
++		id := model.NodeId(i)
++		g := NewPrivateMobilityGraph(districts)
++		g.AddKDistricts([]int{1, 2})
++		graphs[id] = g
++		reporting[id] = i < 10
++	}
++
++	g := NewGlobalMobilityGraph()
++	g.GenerateGraphFromReportingSet(graphs, reporting)
++
++	if g.TotalNodes != 10 {
++		t.Fatalf("expected denominator 10, got %d", g.TotalNodes)
++	}
++	if w := g.GetEdgeWeight(1, 2); w != 1.0 {
++		t.Fatalf("expected weight 1.0 from a unanimous reporting set, got %f", w)
++	}
++}
++
++// An empty reporting set must not divide by zero.
++func TestEmptyReportingSetIsSafe(t *testing.T) {
++	districts := 5
++	graphs := make(map[model.NodeId]*PrivateMobilityGraph)
++	for i := 0; i < 10; i++ {
++		g := NewPrivateMobilityGraph(districts)
++		g.AddKDistricts([]int{0, 1})
++		graphs[model.NodeId(i)] = g
++	}
++
++	g := NewGlobalMobilityGraph()
++	g.GenerateGraphFromReportingSet(graphs, map[model.NodeId]bool{})
++
++	if g.TotalNodes != 0 {
++		t.Fatalf("expected denominator 0, got %d", g.TotalNodes)
++	}
++	if w := g.GetEdgeWeight(0, 1); w != 0.0 {
++		t.Fatalf("expected weight 0.0 from an empty reporting set, got %f", w)
++	}
++}
++
++// FilterReportingGraphs must keep exactly the reporting nodes.
++func TestFilterReportingGraphs(t *testing.T) {
++	graphs := make(map[model.NodeId]*PrivateMobilityGraph)
++	reporting := make(map[model.NodeId]bool)
++
++	for i := 0; i < 20; i++ {
++		graphs[model.NodeId(i)] = NewPrivateMobilityGraph(5)
++		reporting[model.NodeId(i)] = i%2 == 0
++	}
++
++	filtered := FilterReportingGraphs(graphs, reporting)
++
++	if len(filtered) != 10 {
++		t.Fatalf("expected 10 filtered graphs, got %d", len(filtered))
++	}
++	for id := range filtered {
++		if !reporting[id] {
++			t.Fatalf("node %d leaked into the filtered set", id)
++		}
++	}
++}
++
++// The high-risk test must read the whole top-k list, not just the first entry.
++func TestHighRiskDetection(t *testing.T) {
++	cfg := DefaultParticipationConfig()
++	cfg.SuppressedDistricts = []int{4, 8}
++
++	if !cfg.IsHighRisk([]int{1, 4}) {
++		t.Error("expected a node with district 4 in its top-k to be high risk")
++	}
++	if !cfg.IsHighRisk([]int{8}) {
++		t.Error("expected a node with district 8 to be high risk")
++	}
++	if cfg.IsHighRisk([]int{1, 2, 3}) {
++		t.Error("expected a node with no suppressed district to be low risk")
++	}
++
++	empty := DefaultParticipationConfig()
++	if empty.IsHighRisk([]int{1, 2}) {
++		t.Error("expected no high-risk nodes when no district is suppressed")
++	}
++}
++
++// Volume-biased sampling must drop the wide-ranging nodes first.
++func TestVolumeBiasDropsWideRangingNodes(t *testing.T) {
++	nodes := make([]model.NodeId, 0, 400)
++	tops := make(map[model.NodeId][]int, 400)
++
++	// half the population visits two districts, half visits six
++	for i := 0; i < 400; i++ {
++		id := model.NodeId(i)
++		nodes = append(nodes, id)
++		if i%2 == 0 {
++			tops[id] = []int{1, 2}
++		} else {
++			tops[id] = []int{1, 2, 3, 4, 5, 6}
++		}
++	}
++
++	cfg := DefaultParticipationConfig()
++	cfg.Rate = 0.5
++	cfg.Mode = SamplingVolumeBiased
++	cfg.SuppressionStrength = 0.9
++	cfg.Seed = 5
++
++	got := SelectReportingSet(nodes, tops, cfg)
++
++	narrow, wide := 0, 0
++	for _, id := range nodes {
++		if !got[id] {
++			continue
++		}
++		if len(tops[id]) == 2 {
++			narrow++
++		} else {
++			wide++
++		}
++	}
++
++	if wide >= narrow {
++		t.Fatalf("volume bias failed: %d wide-ranging nodes reported against %d narrow", wide, narrow)
++	}
++	t.Logf("narrow-footprint reporting %d, wide-footprint reporting %d", narrow, wide)
++}
+diff --git a/pkg/logic/participation_measure_test.go b/pkg/logic/participation_measure_test.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/logic/participation_measure_test.go
+@@ -0,0 +1,381 @@
++package logic
++
++/*
++
++participation_measure_test.go
++
++Measures how the opt-in rate and the opt-in bias distort the global mobility
++graph, using the real YJMob100K trace that ships with the artifact.
++
++This harness runs the setup phase alone. It builds districts with the
++simulator's own k-means code, builds every node's mobility graph with the
++simulator's own code, and then aggregates that population under different
++reporting sets. It does not run the message-passing simulation, so it answers
++the graph-level question in seconds rather than hours.
++
++Two errors are reported against the full-participation graph:
++
++	L1   - the mean absolute weight error over the union of edges
++	Linf - the largest absolute weight error on any single edge
++
++The suppressed-district columns restrict the same errors to the edges that
++touch a suppressed district, which is where a targeted failure shows up.
++
++Run with:
++
++	go test ./pkg/logic -run TestMeasureParticipationError -v
++
++*/
++
++import (
++	"bufio"
++	"encoding/csv"
++	"fmt"
++	"math"
++	model "marathon-sim/datamodel"
++	"os"
++	"path/filepath"
++	"sort"
++	"strconv"
++	"testing"
++
++	logger "github.com/sirupsen/logrus"
++)
++
++const (
++	japanTrace     = "../../marathon-mobility-data/japan/data/dataset_mini/yjmob100k-dataset2-first-500-nodes.csv"
++	measureEveryNth = 20 // subsample events per node to keep k-means quick
++	measureDistricts = 100
++	measureKMeansIters = 20
++	measureK         = 2
++	measureP         = 0.65
++)
++
++// loadJapanEvents reads the shipped trace into per-node event slices.
++func loadJapanEvents(t *testing.T) map[model.NodeId][]model.Event {
++	t.Helper()
++
++	path := filepath.Clean(japanTrace)
++	file, err := os.Open(path)
++	if err != nil {
++		t.Skipf("trace not available at %s: %v", path, err)
++	}
++	defer file.Close()
++
++	reader := csv.NewReader(bufio.NewReaderSize(file, 1<<20))
++	reader.ReuseRecord = true
++
++	header, err := reader.Read()
++	if err != nil {
++		t.Fatalf("reading header: %v", err)
++	}
++	if len(header) < 5 {
++		t.Fatalf("unexpected header %v", header)
++	}
++
++	events := make(map[model.NodeId][]model.Event)
++	perNodeSeen := make(map[model.NodeId]int)
++
++	for {
++		record, err := reader.Read()
++		if err != nil {
++			break
++		}
++		uid, err1 := strconv.Atoi(record[0])
++		x, err2 := strconv.ParseFloat(record[3], 64)
++		y, err3 := strconv.ParseFloat(record[4], 64)
++		if err1 != nil || err2 != nil || err3 != nil {
++			continue
++		}
++
++		id := model.NodeId(uid)
++		perNodeSeen[id]++
++		if perNodeSeen[id]%measureEveryNth != 0 {
++			continue
++		}
++
++		events[id] = append(events[id], model.Event{
++			DatasetName: "japan",
++			Node:        id,
++			X:           x,
++			Y:           y,
++			Z:           0,
++		})
++	}
++
++	if len(events) == 0 {
++		t.Fatal("no events loaded from the trace")
++	}
++	return events
++}
++
++// graphError compares two global mobility graphs over the union of their
++// edges. restrict, when non-nil, keeps only the edges that touch one of its
++// districts.
++func graphError(a, b *GlobalMobilityGraph, restrict map[int]struct{}) (l1 float64, linf float64, counted int) {
++	union := make(map[Edge]struct{}, len(a.Map)+len(b.Map))
++	for e := range a.Map {
++		union[e] = struct{}{}
++	}
++	for e := range b.Map {
++		union[e] = struct{}{}
++	}
++
++	for e := range union {
++		if restrict != nil {
++			_, hit1 := restrict[e.District1]
++			_, hit2 := restrict[e.District2]
++			if !hit1 && !hit2 {
++				continue
++			}
++		}
++		diff := math.Abs(float64(a.GetEdgeWeight(e.District1, e.District2)) -
++			float64(b.GetEdgeWeight(e.District1, e.District2)))
++		l1 += diff
++		if diff > linf {
++			linf = diff
++		}
++		counted++
++	}
++
++	if counted > 0 {
++		l1 /= float64(counted)
++	}
++	return l1, linf, counted
++}
++
++// loadTDriveEvents reads the shipped T-Drive taxi traces. Each file holds one
++// taxi, with rows of the form: id,timestamp,longitude,latitude.
++func loadTDriveEvents(t *testing.T) map[model.NodeId][]model.Event {
++	t.Helper()
++
++	dir := filepath.Clean("../../marathon-mobility-data/tdrive-small")
++	entries, err := os.ReadDir(dir)
++	if err != nil {
++		t.Skipf("tdrive traces not available at %s: %v", dir, err)
++	}
++
++	events := make(map[model.NodeId][]model.Event)
++
++	for _, entry := range entries {
++		if entry.IsDir() || filepath.Ext(entry.Name()) != ".txt" {
++			continue
++		}
++
++		file, err := os.Open(filepath.Join(dir, entry.Name()))
++		if err != nil {
++			continue
++		}
++
++		reader := csv.NewReader(bufio.NewReaderSize(file, 1<<16))
++		reader.ReuseRecord = true
++		reader.FieldsPerRecord = -1
++
++		seen := 0
++		for {
++			record, err := reader.Read()
++			if err != nil {
++				break
++			}
++			if len(record) < 4 {
++				continue
++			}
++			uid, err1 := strconv.Atoi(record[0])
++			lon, err2 := strconv.ParseFloat(record[2], 64)
++			lat, err3 := strconv.ParseFloat(record[3], 64)
++			if err1 != nil || err2 != nil || err3 != nil {
++				continue
++			}
++
++			seen++
++			if seen%measureEveryNth != 0 {
++				continue
++			}
++
++			id := model.NodeId(uid)
++			events[id] = append(events[id], model.Event{
++				DatasetName: "tdrive",
++				Node:        id,
++				X:           lon,
++				Y:           lat,
++				Z:           0,
++			})
++		}
++		file.Close()
++	}
++
++	if len(events) == 0 {
++		t.Fatal("no events loaded from the tdrive traces")
++	}
++	return events
++}
++
++func TestMeasureParticipationError(t *testing.T) {
++	runParticipationMeasurement(t, "japan", loadJapanEvents(t))
++}
++
++func TestMeasureParticipationErrorTDrive(t *testing.T) {
++	runParticipationMeasurement(t, "tdrive", loadTDriveEvents(t))
++}
++
++func TestMeasureParticipationErrorK4K6(t *testing.T) {
++	japanEvents := loadJapanEvents(t)
++	tdriveEvents := loadTDriveEvents(t)
++	for _, k := range []int{4, 6} {
++		runParticipationMeasurementWithK(t, "japan", japanEvents, k, fmt.Sprintf("japan_k%d", k))
++		runParticipationMeasurementWithK(t, "tdrive", tdriveEvents, k, fmt.Sprintf("tdrive_k%d", k))
++	}
++}
++
++func runParticipationMeasurement(t *testing.T, datasetName string, nodeEvents map[model.NodeId][]model.Event) {
++	runParticipationMeasurementWithK(t, datasetName, nodeEvents, measureK, datasetName)
++}
++
++func runParticipationMeasurementWithK(t *testing.T, datasetName string, nodeEvents map[model.NodeId][]model.Event, kVal int, outSuffix string) {
++	log := logger.New()
++	log.SetLevel(logger.ErrorLevel)
++
++	t.Logf("loaded %d nodes from the %s trace (k=%d)", len(nodeEvents), datasetName, kVal)
++
++	// build districts with the simulator's own clustering
++	ml := &MirageLogic{
++		log:              log,
++		DatasetName:      datasetName,
++		DistrictsAmount:  measureDistricts,
++		p:                measureP,
++		k:                kVal,
++		KMeansIterations: measureKMeansIters,
++		NodeTopDistricts: make(map[model.NodeId][]int),
++		Participation:    DefaultParticipationConfig(),
++	}
++	ml.Districts = GenerateDistricts(nodeEvents, measureDistricts, log, measureKMeansIters)
++	ml.NodeMostFrequentDistrict = make(map[model.NodeId]int)
++	t.Logf("generated %d districts", len(ml.Districts))
++
++	// build every node's mobility graph once, with the real code path
++	nodeMG := make(map[model.NodeId]*PrivateMobilityGraph, len(nodeEvents))
++	topDistricts := make(map[model.NodeId][]int, len(nodeEvents))
++	allNodes := make([]model.NodeId, 0, len(nodeEvents))
++
++	for id, events := range nodeEvents {
++		_, nonPrivate, tops := GeneratePrivateMobilityGraph(events, kVal, ml)
++		nodeMG[id] = nonPrivate
++		topDistricts[id] = tops
++		allNodes = append(allNodes, id)
++	}
++	sort.Slice(allNodes, func(i, j int) bool { return allNodes[i] < allNodes[j] })
++
++	// the reference graph: every node reports
++	reference := NewGlobalMobilityGraph()
++	full := make(map[model.NodeId]bool, len(allNodes))
++	for _, id := range allNodes {
++		full[id] = true
++	}
++	reference.GenerateGraphFromReportingSet(nodeMG, full)
++	t.Logf("reference graph: %d edges over %d reporting nodes", len(reference.Map), reference.TotalNodes)
++
++	// pick the five districts that the most nodes call home, and suppress them
++	popularity := make(map[int]int)
++	for _, tops := range topDistricts {
++		for _, d := range tops {
++			popularity[d]++
++		}
++	}
++	type districtCount struct {
++		id    int
++		count int
++	}
++	ranked := make([]districtCount, 0, len(popularity))
++	for d, c := range popularity {
++		ranked = append(ranked, districtCount{d, c})
++	}
++	sort.Slice(ranked, func(i, j int) bool {
++		if ranked[i].count != ranked[j].count {
++			return ranked[i].count > ranked[j].count
++		}
++		return ranked[i].id < ranked[j].id
++	})
++
++	suppressed := make([]int, 0, 5)
++	for i := 0; i < 5 && i < len(ranked); i++ {
++		suppressed = append(suppressed, ranked[i].id)
++	}
++	suppressedSet := make(map[int]struct{}, len(suppressed))
++	for _, d := range suppressed {
++		suppressedSet[d] = struct{}{}
++	}
++	t.Logf("suppressed districts: %v", suppressed)
++
++	rates := []float64{1.0, 0.8, 0.6, 0.4, 0.2}
++	modes := []SamplingMode{SamplingUniform, SamplingDistrictBiased, SamplingVolumeBiased}
++	seeds := []int64{1, 2, 3}
++
++	out, err := os.Create("../../results/participation_graph_error_" + outSuffix + ".csv")
++	if err != nil {
++		t.Logf("could not open results file, printing only: %v", err)
++	}
++	var writer *csv.Writer
++	if out != nil {
++		defer out.Close()
++		writer = csv.NewWriter(out)
++		defer writer.Flush()
++		writer.Write([]string{
++			"mode", "rate", "seed", "reporting_nodes", "high_risk_optin", "high_risk_total",
++			"edges", "l1_all", "linf_all", "l1_suppressed", "linf_suppressed",
++		})
++	}
++
++	t.Logf("%-16s %6s %5s %9s %11s %11s %13s %13s",
++		"mode", "rate", "seed", "reporting", "L1(all)", "Linf(all)", "L1(suppr)", "Linf(suppr)")
++
++	for _, mode := range modes {
++		for _, rate := range rates {
++			// full participation is identical in every mode
++			if rate >= 1.0 && mode != SamplingUniform {
++				continue
++			}
++
++			for _, seed := range seeds {
++				cfg := DefaultParticipationConfig()
++				cfg.Rate = rate
++				cfg.Mode = mode
++				cfg.SuppressedDistricts = suppressed
++				cfg.SuppressionStrength = 0.9
++				cfg.Seed = seed
++
++				reporting := SelectReportingSet(allNodes, topDistricts, cfg)
++				stats := Summarize(allNodes, topDistricts, reporting, cfg)
++
++				g := NewGlobalMobilityGraph()
++				g.GenerateGraphFromReportingSet(nodeMG, reporting)
++
++				l1All, linfAll, _ := graphError(reference, g, nil)
++				l1Sup, linfSup, _ := graphError(reference, g, suppressedSet)
++
++				t.Logf("%-16s %6.2f %5d %9d %11.5f %11.5f %13.5f %13.5f",
++					mode, rate, seed, stats.ReportingNodes, l1All, linfAll, l1Sup, linfSup)
++
++				if writer != nil {
++					writer.Write([]string{
++						string(mode),
++						fmt.Sprintf("%.2f", rate),
++						strconv.FormatInt(seed, 10),
++						strconv.Itoa(stats.ReportingNodes),
++						strconv.Itoa(stats.HighRiskOptIn),
++						strconv.Itoa(stats.HighRiskTotal),
++						strconv.Itoa(len(g.Map)),
++						fmt.Sprintf("%.6f", l1All),
++						fmt.Sprintf("%.6f", linfAll),
++						fmt.Sprintf("%.6f", l1Sup),
++						fmt.Sprintf("%.6f", linfSup),
++					})
++				}
++
++				// full participation must reproduce the reference exactly
++				if rate >= 1.0 && (l1All != 0 || linfAll != 0) {
++					t.Errorf("full participation drifted from the reference: L1=%f Linf=%f", l1All, linfAll)
++				}
++			}
++		}
++	}
++}

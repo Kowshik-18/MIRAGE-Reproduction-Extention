@@ -1,131 +1,136 @@
-# Fresh Start Reproduction Guide: Baselines & Reference Runs
+# Reproduction & Extension Walkthrough: Command Playbook
 
-This guide contains the exact sequence of commands to reproduce the baseline results shown on the slide from a fresh start.
+This guide lists every command in sequence — first **Part 1 (Paper Baseline Reproduction)**, then **Part 2 (Our Extension: Opt-In Sampler, Map Distortion, Biased Sweeps, Per-User Privacy Budgets, and Central-Noise Ablation)**.
 
 ---
 
-## 0. Starting Point
-Open your terminal and navigate to the project root:
+## 0. Setup & Build (One-Time Prerequisite)
+
+Start from the repository root:
 
 ```bash
-cd /Users/kchowdh1/Desktop/KSU_Academic/Adv_Networking/mirage-participation
+cd mirage-participation
 ```
 
----
+Build the Cadence binary and import both mobility datasets (`japan` and `tdrive`) into SQLite:
 
-## Step 1: Broadcast Baselines (Theoretical Upper Bound)
-
-Broadcast floods messages to every node encountered. This establishes the **maximum possible delivery rate** for each dataset.
-
-Navigate into the `cadence` directory:
 ```bash
 cd cadence
-```
-
-### 1.1 Japan Broadcast (Walkers)
-```bash
-sqlite3 db/japan.db "DELETE FROM experiment_configs WHERE experiment_name='japan - broadcast test_manual_run_2';" && ./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_japan_broadcast.json
-```
-* **Runtime:** ~15 seconds  
-* **Result:** **86.3%** messages delivered | **2.88M** transfers | **7.0** hops
-
-### 1.2 T-Drive Broadcast (Beijing Taxis)
-```bash
-sqlite3 db/tdrive.db "DELETE FROM experiment_configs WHERE experiment_name='tdrive - broadcast test_manual_run';" && ./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_tdrive_broadcast.json
-```
-* **Runtime:** ~12 seconds  
-* **Result:** **61.0%** messages delivered | **1.94M** transfers | **6.0** hops
-
----
-
-## Step 2: MIRAGE Baselines ($k=6$, 100% Sharing)
-
-This simulates the published MIRAGE protocol where all nodes share their top-6 visited districts ($k=6$) under Differential Privacy ($p=0.65$, $\sigma=0.01$).
-
-Still inside the `cadence` directory:
-
-### 2.1 Japan MIRAGE Baseline ($k=6$)
-```bash
-sqlite3 db/japan.db "DELETE FROM experiment_configs WHERE experiment_name='japan - mirage test_manual_run';" && ./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_japan_mirage.json
-```
-* **Runtime:** ~12 seconds  
-* **Result:** **36.3%** messages delivered | **0.80M** transfers | **5.7** hops
-
-### 2.2 T-Drive MIRAGE Baseline ($k=6$)
-```bash
-sqlite3 db/tdrive.db "DELETE FROM experiment_configs WHERE experiment_name='tdrive - mirage test_manual_run';" && ./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_tdrive_mirage.json
-```
-* **Runtime:** ~11 seconds  
-* **Result:** **17.5%** messages delivered | **0.56M** transfers | **4.9** hops
-
----
-
-## Step 3: Reference Runs ($k=6$, 100% Sharing Multi-Seed Sweep)
-
-Return to the root folder:
-```bash
+go build -o cmd/cadence/cadence ./cmd/cadence
+./cmd/cadence/cadence import cmd/cadence/configs/NDSS/config_japan_mirage.json
+./cmd/cadence/cadence import cmd/cadence/configs/NDSS/config_tdrive_mirage.json
 cd ..
 ```
 
-Run the automated reference sweep with $k=6$ and 100% participation (`--rates 1.0`):
-
-```bash
-# Japan Reference Run (k=6, 100% sharing)
-python3 scripts/run_participation_sweep.py --dataset japan --k 6 --rates 1.0 --seeds 42
-
-# T-Drive Reference Run (k=6, 100% sharing)
-python3 scripts/run_participation_sweep.py --dataset tdrive --k 6 --rates 1.0 --seeds 42
-```
-* **Runtime:** ~12 seconds per dataset
-
 ---
 
-## Step 4: Display the Exact Reproduction Slide
+# Part 1: Reproduction of Published MIRAGE Baselines
 
-Run this single command from the root folder to display the slide cards in your terminal:
+## Step 1.1: Broadcast Baselines (Theoretical Upper Bound)
+
+```bash
+cd cadence
+./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_japan_broadcast.json
+./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_tdrive_broadcast.json
+```
+* **Japan (Walkers):** **86.3%** messages delivered | **2.88M** transfers | **7.0** hops
+* **T-Drive (Taxis):** **61.0%** messages delivered | **1.94M** transfers | **6.0** hops
+
+## Step 1.2: MIRAGE Baselines ($k=6$, 100% Sharing)
+
+```bash
+./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_japan_mirage.json
+./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_tdrive_mirage.json
+cd ..
+```
+* **Japan (Walkers):** **36.3%** messages delivered | **0.80M** transfers | **5.7** hops
+* **T-Drive (Taxis):** **17.5%** messages delivered | **0.56M** transfers | **4.9** hops
+
+> **Note:** Cadence protects existing experiment records in SQLite (`UNIQUE constraint failed: experiment_configs.experiment_name`). To re-run an existing baseline name, remove its old record from `db/<dataset>.db` first.
+
+## Step 1.3: Display Baseline Reproduction Card
 
 ```bash
 python3 scripts/show_baseline_results.py
 ```
 
-### Exact Terminal Output:
-```text
-========================================================================
-  SLIDE REPRODUCTION: MIRAGE WORKS WHEN EVERYONE SHARES (100% Opt-In)
-========================================================================
-
-[ japan (walkers) ]
-  Messages Delivered : 36.3%  (broadcast: 86.3%)
-  Total Transfers    : 0.80M (broadcast: 2.88M)
-  Hops per Message   : 5.7   (broadcast: 7.0)
-
-[ tdrive (taxis) ]
-  Messages Delivered : 17.5%  (broadcast: 61.0%)
-  Total Transfers    : 0.56M (broadcast: 1.94M)
-  Hops per Message   : 4.9   (broadcast: 6.0)
-
-------------------------------------------------------------------------
-Our reference run (k = 6, all 500 users share / rate = 1.0):
-  japan  : 36.5%
-  tdrive : 16.4%
-========================================================================
-```
-
 ---
 
-## Quick Summary of Commands
+# Part 2: Our Extension — Opt-In Participation & Per-User Privacy Budgets
+
+## Step 2.1: Unit Test the Opt-In Sampler & Privacy Budget Logic
+
+Verifies all 12 unit tests (`SelectReportingSet`, `uniform`, `district_biased`, `volume_biased`, `IsHighRisk`, reporting-set normalization) in under 1 second:
 
 ```bash
-# 1. Japan & T-Drive Broadcast
-cd cadence
-sqlite3 db/japan.db "DELETE FROM experiment_configs WHERE experiment_name='japan - broadcast test_manual_run_2';" && ./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_japan_broadcast.json
-sqlite3 db/tdrive.db "DELETE FROM experiment_configs WHERE experiment_name='tdrive - broadcast test_manual_run';" && ./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_tdrive_broadcast.json
+cd cadence/pkg/logic
+TMPDIR=/tmp CGO_ENABLED=0 go test -run "TestFull|TestParticipation|TestSampling|TestDistrict|TestZero|TestUniform|TestPartial|TestEmpty|TestFilter|TestHighRisk|TestVolume" -v
+cd ../../..
+```
 
-# 2. Japan & T-Drive MIRAGE (k=6)
-sqlite3 db/japan.db "DELETE FROM experiment_configs WHERE experiment_name='japan - mirage test_manual_run';" && ./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_japan_mirage.json
-sqlite3 db/tdrive.db "DELETE FROM experiment_configs WHERE experiment_name='tdrive - mirage test_manual_run';" && ./cmd/cadence/cadence sim cmd/cadence/configs/NDSS/config_tdrive_mirage.json
+## Step 2.2: Measure Setup-Phase Mobility Map Distortion (RQ2)
 
-# 3. View Exact Slide Results
-cd ..
-python3 scripts/show_baseline_results.py
+Runs the setup-phase map aggregator in isolation across sharing rates `1.0, 0.8, 0.6, 0.4, 0.2`, modes (`uniform`, `district_biased`, `volume_biased`), and $k \in \{2, 4, 6\}$, writing `results/participation_graph_error_*.csv`:
+
+```bash
+cd cadence/pkg/logic
+TMPDIR=/tmp go test -run "TestMeasureParticipationError" -v
+cd ../../..
+```
+* **Key Result:** At 80% sharing ($k=2$), `district_biased` opt-in concentrates **$2.20\times$ (Japan)** and **$2.18\times$ (T-Drive)** higher $L_1$ weight error onto watched districts compared to citywide average error.
+
+## Step 2.3: Run Biased Opt-In Participation Routing Sweeps (RQ1 & RQ2)
+
+Sweeps sharing rates (`1.0, 0.8, 0.6, 0.4, 0.2`) across `uniform`, `district_biased`, and `volume_biased` modes and 3 seeds (automatically restoring config files after completion):
+
+```bash
+# Compact footprint sweeps (k = 2)
+python3 scripts/run_participation_sweep.py --dataset japan --k 2 \
+  --rates 1.0 0.8 0.6 0.4 0.2 --modes uniform district_biased volume_biased --seeds 1 2 3
+
+python3 scripts/run_participation_sweep.py --dataset tdrive --k 2 \
+  --rates 1.0 0.8 0.6 0.4 0.2 --modes uniform district_biased volume_biased --seeds 1 2 3
+
+# Published footprint sweeps (k = 6)
+python3 scripts/run_participation_sweep.py --dataset japan --k 6 \
+  --rates 1.0 0.6 0.2 --modes uniform district_biased volume_biased --seeds 1 2 3
+
+python3 scripts/run_participation_sweep.py --dataset tdrive --k 6 \
+  --rates 1.0 0.6 0.2 --modes uniform district_biased volume_biased --seeds 1 2 3
+```
+
+## Step 2.4: Run Per-User Privacy Budget Sweeps (RQ3)
+
+Assigns stricter local privacy ($p_{\text{high-risk}} = 0.55$ vs. population default $p = 0.65$) to users visiting watched districts:
+
+```bash
+python3 scripts/run_participation_sweep.py --dataset japan --k 2 \
+  --rates 1.0 0.8 0.6 --modes uniform district_biased --seeds 1 2 3 --high-risk-p 0.55
+
+python3 scripts/run_participation_sweep.py --dataset tdrive --k 2 \
+  --rates 1.0 0.8 0.6 --modes uniform district_biased --seeds 1 2 3 --high-risk-p 0.55
+```
+* **Key Result:** High-risk users act as "gossip sponges" due to higher local false-positive edge retention, raising total network load by **+10.9% on Japan** and **+16.8% on T-Drive** ($p < 0.001$).
+
+## Step 2.5: Run Central-Noise Ablation (`--attack none`)
+
+Tests why delivery rate holds or slightly rises as sharing drops from 100% to 20% by disabling central map noise ($\sigma = 0.01 \to 0$):
+
+```bash
+python3 scripts/run_participation_sweep.py --dataset japan --k 2 \
+  --rates 1.0 0.2 --modes uniform --seeds 1 2 3 --attack none
+
+python3 scripts/run_participation_sweep.py --dataset tdrive --k 2 \
+  --rates 1.0 0.2 --modes uniform --seeds 1 2 3 --attack none
+```
+* **Key Result:** With central noise ON ($\sigma = 0.01$), Japan delivery jumps from **34.9% (100% sharing) to 38.7% (20% sharing)** ($+3.8\text{ pt}, p = 0.0003$) because dropped rare edges fall back to `w = 0.1` ($N = 18$) instead of being pushed negative by central Gaussian noise. With central noise OFF, delivery stays flat (**39.0% vs. 38.8%**, $p = 0.80$).
+
+## Step 2.6: Export Metrics, Statistical Tables & Report Figures
+
+```bash
+# 1. Extract simulation tables & per-district delivery from SQLite -> results/*.csv
+python3 scripts/analyze_all.py
+
+# 2. Compute Welch/paired t-tests (results/analysis/*.csv) and render Figures A-D (results/plots/)
+python3 scripts/final_analysis.py
 ```
